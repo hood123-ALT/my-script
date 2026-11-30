@@ -2,7 +2,8 @@
 // Robi - Fixed Range Value Area Test
 // HOW TO USE: put on a 1H chart (BTC, ETH, NQ...), open Strategy Tester / Strategy Report.
 // Profile: rebuilt at the start of every day from the last X hours of price (default 72h = ~3 days range).
-// Setup "Reclaim"  = price breaks below VAL, then a 1H candle closes back above VAL within N candles -> long.
+// Setup "Reclaim"  = a 1H candle closes below VAL, then a LATER 1H candle closes back above VAL within N candles -> long.
+//                    (A single candle that only wicks below VAL and closes back above does not count.)
 //                    Stop below the sweep low, target VAH. (Mirror for shorts at VAH, target VAL.)
 // Setup "Breakout" = 1H candle closes above VAH -> long (below VAL -> short).
 //                    Stop below/above the breakout candle, target = R:R input.
@@ -101,8 +102,8 @@ float longTgt   = na
 float shortTgt  = na
 
 if model == "Reclaim" and not na(val)
-    // Long: break below VAL, close back above VAL
-    if na(lStart) and low < val and close[1] >= val
+    // Long: candle closes below VAL, a later candle closes back above VAL
+    if na(lStart) and close < val and close[1] >= val
         lStart := bar_index
         lLow := low
         lAbs := absLong
@@ -110,7 +111,7 @@ if model == "Reclaim" and not na(val)
         lLow := math.min(lLow, low)
         lAbs := lAbs or absLong
     if not na(lStart)
-        if close > val and bar_index - lStart <= reclaimBars
+        if bar_index > lStart and close > val and bar_index - lStart <= reclaimBars
             longSig := lAbs or not useAbsorb
             longStop := lLow
             longTgt := vah
@@ -121,8 +122,8 @@ if model == "Reclaim" and not na(val)
             lStart := na
             lLow := na
             lAbs := false
-    // Short: break above VAH, close back below VAH
-    if na(sStart) and high > vah and close[1] <= vah
+    // Short: candle closes above VAH, a later candle closes back below VAH
+    if na(sStart) and close > vah and close[1] <= vah
         sStart := bar_index
         sHigh := high
         sAbs := absShort
@@ -130,7 +131,7 @@ if model == "Reclaim" and not na(val)
         sHigh := math.max(sHigh, high)
         sAbs := sAbs or absShort
     if not na(sStart)
-        if close < vah and bar_index - sStart <= reclaimBars
+        if bar_index > sStart and close < vah and bar_index - sStart <= reclaimBars
             shortSig := sAbs or not useAbsorb
             shortStop := sHigh
             shortTgt := val
