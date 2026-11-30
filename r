@@ -7,10 +7,13 @@
 //                    Stop below the sweep low, target VAH. (Mirror for shorts at VAH, target VAL.)
 // Setup "Breakout" = 1H candle closes above VAH -> long (below VAL -> short).
 //                    Stop below/above the breakout candle, target = R:R input.
+// Orders fill at the close of the signal candle, so the R:R filter is checked against the real entry price.
+// A pending Reclaim setup survives the daily profile rebuild: it keeps the VAL/VAH and target from the day it broke.
+// Session filter uses candle CLOSE time (= entry time), London time.
 strategy("Robi FRVP Value Area Test", overlay=true, initial_capital=10000,
      default_qty_type=strategy.percent_of_equity, default_qty_value=10,
      commission_type=strategy.commission.percent, commission_value=0.05,
-     max_bars_back=5000)
+     max_bars_back=5000, process_orders_on_close=true)
 
 // ---------- Inputs ----------
 model       = input.string("Reclaim", "Setup", options=["Reclaim", "Breakout"])
@@ -26,7 +29,12 @@ wickPct     = input.float(50, "Absorption: rejection wick % of candle", minval=0
 useSession  = input.bool(true, "Only trade London session")
 sess        = input.session("0800-1200", "London session (London time)")
 
-inSession = not useSession or not na(time(timeframe.period, sess, "Europe/London"))
+// Session check by candle CLOSE time (orders fill at the close). Session string is "HHMM-HHMM" (London time).
+sStartMin = int(str.tonumber(str.substring(sess, 0, 2))) * 60 + int(str.tonumber(str.substring(sess, 2, 4)))
+sEndMin   = int(str.tonumber(str.substring(sess, 5, 7))) * 60 + int(str.tonumber(str.substring(sess, 7, 9)))
+closeMin  = hour(time_close, "Europe/London") * 60 + minute(time_close, "Europe/London")
+inWindow  = sStartMin <= sEndMin ? (closeMin >= sStartMin and closeMin < sEndMin) : (closeMin >= sStartMin or closeMin < sEndMin)
+inSession = not useSession or inWindow
 // Clamp to the history buffer so low timeframes (e.g. 72h on 1m = 4320 bars) can't exceed max_bars_back
 barsBack  = math.min(4999, math.max(2, math.round(lookbackHrs * 3600 / timeframe.in_seconds())))
 newDay    = timeframe.change("D")
@@ -75,6 +83,10 @@ var int   lStart = na
 var float lLow   = na
 var int   sStart = na
 var float sHigh  = na
+var float lLvl   = na   // VAL the long setup broke (kept across the daily rebuild)
+var float lTgt   = na   // VAH at the time of the break
+var float sLvl   = na   // VAH the short setup broke
+var float sTgt   = na   // VAL at the time of the break
 var bool  lAbs   = false
 var bool  sAbs   = false
 
@@ -83,16 +95,8 @@ var bool  sAbs   = false
 avgVol  = ta.sma(nz(volume), 20)
 rng     = high - low
 bigVol  = nz(volume) >= avgVol * volMult
-absLong  = not na(val) and low < val and bigVol and rng > 0 and (close - low) / rng >= wickPct
-absShort = not na(vah) and high > vah and bigVol and rng > 0 and (high - close) / rng >= wickPct
-
-if newDay
-    lStart := na
-    lLow := na
-    sStart := na
-    sHigh := na
-    lAbs := false
-    sAbs := false
+absLong  = not na(val) and low < (na(lLvl) ? val : lLvl) and bigVol and rng > 0 and (close - low) / rng >= wickPct
+absShort = not na(vah) and high > (na(sLvl) ? vah : sLvl) and bigVol and rng > 0 and (high - close) / rng >= wickPct
 
 bool  longSig   = false
 bool  shortSig  = false
@@ -107,40 +111,52 @@ if model == "Reclaim" and not na(val)
         lStart := bar_index
         lLow := low
         lAbs := absLong
+        lLvl := val
+        lTgt := vah
     else if not na(lStart)
         lLow := math.min(lLow, low)
         lAbs := lAbs or absLong
     if not na(lStart)
-        if bar_index > lStart and close > val and bar_index - lStart <= reclaimBars
+        if bar_index > lStart and close > lLvl and bar_index - lStart <= reclaimBars
             longSig := lAbs or not useAbsorb
             longStop := lLow
-            longTgt := vah
+            longTgt := lTgt
             lStart := na
             lLow := na
+            lLvl := na
+            lTgt := na
             lAbs := false
         else if bar_index - lStart >= reclaimBars
             lStart := na
             lLow := na
+            lLvl := na
+            lTgt := na
             lAbs := false
     // Short: candle closes above VAH, a later candle closes back below VAH
     if na(sStart) and close > vah and close[1] <= vah
         sStart := bar_index
         sHigh := high
         sAbs := absShort
+        sLvl := vah
+        sTgt := val
     else if not na(sStart)
         sHigh := math.max(sHigh, high)
         sAbs := sAbs or absShort
     if not na(sStart)
-        if bar_index > sStart and close < vah and bar_index - sStart <= reclaimBars
+        if bar_index > sStart and close < sLvl and bar_index - sStart <= reclaimBars
             shortSig := sAbs or not useAbsorb
             shortStop := sHigh
-            shortTgt := val
+            shortTgt := sTgt
             sStart := na
             sHigh := na
+            sLvl := na
+            sTgt := na
             sAbs := false
         else if bar_index - sStart >= reclaimBars
             sStart := na
             sHigh := na
+            sLvl := na
+            sTgt := na
             sAbs := false
 
 if model == "Breakout" and not na(vah)
@@ -170,6 +186,14 @@ if shortSig and inSession and strategy.position_size == 0
 plot(vah, "VAH", color.new(color.red, 0), 2, plot.style_stepline)
 plot(poc, "POC", color.new(color.yellow, 0), 1, plot.style_stepline)
 plot(val, "VAL", color.new(color.teal, 0), 2, plot.style_stepline)
-bgcolor(useSession and inSession ? color.new(color.blue, 92) : na, title="London session")
+bgcolor(useSession and inSession ? color.new(color.blue, 92) : na, title="Entry window (candle closes in session)")
 plotshape(absLong, "Absorption (long side)", shape.triangleup, location.belowbar, color.new(color.lime, 0), size=size.tiny)
 plotshape(absShort, "Absorption (short side)", shape.triangledown, location.abovebar, color.new(color.fuchsia, 0), size=size.tiny)
+
+// ---------- No-volume warning ----------
+var float cumVol = 0.0
+cumVol += nz(volume)
+var table warn = table.new(position.top_right, 1, 1)
+if barstate.islast and cumVol == 0
+    table.cell(warn, 0, 0, "No volume data on this symbol:\nthe volume profile can't be built,\nso this strategy will take no trades.",
+         text_color=color.white, bgcolor=color.new(color.red, 10), text_size=size.normal)
