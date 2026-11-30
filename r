@@ -9,7 +9,7 @@
 strategy("Robi FRVP Value Area Test", overlay=true, initial_capital=10000,
      default_qty_type=strategy.percent_of_equity, default_qty_value=10,
      commission_type=strategy.commission.percent, commission_value=0.05,
-     max_bars_back=1000)
+     max_bars_back=5000)
 
 // ---------- Inputs ----------
 model       = input.string("Reclaim", "Setup", options=["Reclaim", "Breakout"])
@@ -26,7 +26,8 @@ useSession  = input.bool(true, "Only trade London session")
 sess        = input.session("0800-1200", "London session (London time)")
 
 inSession = not useSession or not na(time(timeframe.period, sess, "Europe/London"))
-barsBack  = math.max(2, math.round(lookbackHrs * 3600 / timeframe.in_seconds()))
+// Clamp to the history buffer so low timeframes (e.g. 72h on 1m = 4320 bars) can't exceed max_bars_back
+barsBack  = math.min(4999, math.max(2, math.round(lookbackHrs * 3600 / timeframe.in_seconds())))
 newDay    = timeframe.change("D")
 
 // ---------- Fixed range volume profile (rebuilt daily) ----------
